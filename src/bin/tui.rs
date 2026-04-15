@@ -12,6 +12,7 @@ struct VanRow {
     title: String,
     distance_km: f64,
     approach_speed_kmh: Option<f64>,
+    eta_to_threshold: Option<Duration>,
 }
 
 struct App {
@@ -88,6 +89,14 @@ impl App {
         let approach_speed_kmh = previous_distance.map(|previous_distance| {
             (previous_distance - entry.distance_km) / self.interval.as_secs_f64() * 3600.0
         });
+        let eta_to_threshold = approach_speed_kmh.and_then(|speed| {
+            if speed <= 1.0 || entry.distance_km <= self.distance_threshold_km {
+                return None;
+            }
+
+            let remaining_distance_km = entry.distance_km - self.distance_threshold_km;
+            Some(Duration::from_secs_f64(remaining_distance_km / speed * 3600.0))
+        });
 
         VanRow {
             title: entry
@@ -97,7 +106,20 @@ impl App {
                 .unwrap_or_else(|| format!("van-{van_id}")),
             distance_km: entry.distance_km,
             approach_speed_kmh,
+            eta_to_threshold,
         }
+    }
+}
+
+fn format_eta(duration: Duration) -> String {
+    let total_minutes = duration.as_secs() / 60;
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+
+    if hours > 0 {
+        format!("ETA {hours}h {minutes}m")
+    } else {
+        format!("ETA {minutes}m")
     }
 }
 
@@ -132,13 +154,22 @@ fn ui(frame: &mut Frame, app: &App) {
     let mut van_lines = Vec::new();
     for van in &app.vans {
         let speed_text = match van.approach_speed_kmh {
-            Some(speed) if speed >= 0.0 => format!("{speed:.2} km/h toward"),
-            Some(speed) => format!("{:.2} km/h away", speed.abs()),
-            None => "n/a".to_owned(),
+            Some(speed) if speed > 1.0 => format!("{speed:.2} km/h toward"),
+            _ => String::new(),
+        };
+        let eta_text = van
+            .eta_to_threshold
+            .map(format_eta)
+            .unwrap_or_default();
+        let details = match (speed_text.is_empty(), eta_text.is_empty()) {
+            (false, false) => format!("{speed_text}  {eta_text}"),
+            (false, true) => speed_text,
+            (true, false) => eta_text,
+            (true, true) => String::new(),
         };
         van_lines.push(format!(
-            "{:<18} {:>6.2} km  {:>16}",
-            van.title, van.distance_km, speed_text
+            "{:<18} {:>6.2} km  {}",
+            van.title, van.distance_km, details
         ));
     }
     if van_lines.is_empty() {
