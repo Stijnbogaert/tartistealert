@@ -14,6 +14,7 @@ use tartistealert::{parse_arg, parse_coord, poll, show_alert, timestamp, VanDist
 const MIN_MAP_RADIUS_KM: f64 = 2.0;
 const MAX_MAP_RADIUS_KM: f64 = 20.0;
 const STABLE_SPEED_THRESHOLD_KMH: f64 = 1.0;
+const VAN_MARKER: &str = "◆";
 
 #[derive(Clone, Copy)]
 enum Trend {
@@ -286,7 +287,7 @@ fn ui(frame: &mut Frame, app: &App) {
             });
             ctx.print(0.2, 0.2, Span::styled("You", Style::default().fg(Color::Cyan)));
 
-            for van in &app.vans {
+            for van in app.vans.iter().rev() {
                 let color = trend_color(van.trend);
                 ctx.draw(&Line {
                     x1: 0.0,
@@ -295,10 +296,11 @@ fn ui(frame: &mut Frame, app: &App) {
                     y2: van.y_km,
                     color,
                 });
-                ctx.draw(&Points {
-                    coords: &[(van.x_km, van.y_km)],
-                    color,
-                });
+                ctx.print(
+                    van.x_km,
+                    van.y_km,
+                    Span::styled(VAN_MARKER, Style::default().fg(Color::White)),
+                );
                 let label = format!("{} {:.2}km", van.title, van.distance_km);
                 ctx.print(
                     van.x_km + map_radius_km * 0.03,
