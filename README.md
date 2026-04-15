@@ -1,4 +1,4 @@
-# icecream_poll
+# tartistealert
 
 Polls the IceCorp ice cream van marker API and prints the distance to the
 closest van from a fixed location. Shows a macOS popup alert when a van
@@ -6,13 +6,19 @@ comes within the configured distance.
 
 ## Requirements
 
-- Python 3 (uses only the standard library)
+- Rust toolchain with `cargo`
 - macOS (the popup alert uses `osascript`)
 
 ## Usage
 
 ```sh
-python3 icecream_poll.py [-d DISTANCE_KM] [-i INTERVAL_SECONDS]
+cargo run -- [-d DISTANCE_KM] [-i INTERVAL_SECONDS]
+```
+
+Run the TUI binary:
+
+```sh
+cargo run --bin tui -- [-d DISTANCE_KM] [-i INTERVAL_SECONDS]
 ```
 
 ### Options
@@ -27,13 +33,25 @@ python3 icecream_poll.py [-d DISTANCE_KM] [-i INTERVAL_SECONDS]
 Run with defaults (poll every 60s, alert when a van is within 1.5 km):
 
 ```sh
-python3 icecream_poll.py
+cargo run
 ```
 
 Poll every 30 seconds and alert when within 3 km:
 
 ```sh
-python3 icecream_poll.py -d 3 -i 30
+cargo run -- -d 3 -i 30
+```
+
+## Build
+
+```sh
+cargo build --release
+```
+
+Build a specific binary:
+
+```sh
+cargo build --release --bin tui
 ```
 
 ## Output
@@ -50,7 +68,7 @@ shown with the van's title and its distance.
 ## Configuration
 
 The source location and API URL are set as constants at the top of
-`icecream_poll.py`:
+`src/main.rs`:
 
 - `MY_LAT`, `MY_LON` — your coordinates
 - `URL` — the API endpoint
