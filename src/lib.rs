@@ -91,6 +91,10 @@ pub fn show_alert(title: &str, distance_km: f64) {
     let _ = Command::new("osascript").arg("-e").arg(script).status();
 }
 
+pub fn test_notification() {
+    show_alert("Test van", 0.42);
+}
+
 pub fn parse_arg(args: &[String], short: &str, long: &str, default: f64) -> f64 {
     let mut i = 0;
     while i < args.len() {
@@ -103,4 +107,8 @@ pub fn parse_arg(args: &[String], short: &str, long: &str, default: f64) -> f64 
         i += 1;
     }
     default
+}
+
+pub fn has_flag(args: &[String], short: &str, long: &str) -> bool {
+    args.iter().any(|arg| arg == short || arg == long)
 }

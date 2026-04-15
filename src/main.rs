@@ -1,9 +1,15 @@
 use std::thread;
 use std::time::Duration;
-use tartistealert::{parse_arg, poll, show_alert, timestamp};
+use tartistealert::{has_flag, parse_arg, poll, show_alert, test_notification, timestamp};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if has_flag(&args, "-t", "--test-notification") {
+        test_notification();
+        println!("Test notification sent");
+        return;
+    }
+
     let distance_threshold_km = parse_arg(&args, "-d", "--distance", 1.5);
     let interval_seconds = parse_arg(&args, "-i", "--interval", 60.0);
 
