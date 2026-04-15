@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,9 @@ use ratatui::symbols;
 use ratatui::text::Span;
 use ratatui::widgets::canvas::{Canvas, Line, Points};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use tartistealert::{parse_arg, parse_coord, poll, show_alert, timestamp, VanDistance, MY_LAT, MY_LON};
+use tartistealert::{
+    MY_LAT, MY_LON, VanDistance, parse_arg, parse_coord, poll, show_alert, timestamp,
+};
 
 const MIN_MAP_RADIUS_KM: f64 = 2.0;
 const MAX_MAP_RADIUS_KM: f64 = 20.0;
@@ -50,6 +53,8 @@ struct App {
     last_alerted_title: Option<String>,
     vans: Vec<VanRow>,
     previous_distances: HashMap<String, f64>,
+    show_lines: bool,
+    show_threshold_ring: bool,
 }
 
 impl App {
@@ -64,6 +69,8 @@ impl App {
             last_alerted_title: None,
             vans: Vec::new(),
             previous_distances: HashMap::new(),
+            show_lines: true,
+            show_threshold_ring: true,
         }
     }
 
@@ -99,7 +106,11 @@ impl App {
                 self.previous_distances = next_distances;
 
                 let best = &vans[0];
-                let title = best.van.title.clone().unwrap_or_else(|| "unknown".to_owned());
+                let title = best
+                    .van
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned());
 
                 if best.distance_km < self.distance_threshold_km
                     && self.last_alerted_title.as_deref() != Some(title.as_str())
@@ -117,11 +128,7 @@ impl App {
         }
     }
 
-    fn to_van_row(
-        &self,
-        entry: &VanDistance,
-        next_distances: &mut HashMap<String, f64>,
-    ) -> VanRow {
+    fn to_van_row(&self, entry: &VanDistance, next_distances: &mut HashMap<String, f64>) -> VanRow {
         let lat = entry
             .van
             .latitude
@@ -156,12 +163,16 @@ impl App {
             None => Trend::Unknown,
         };
         let eta_to_threshold = approach_speed_kmh.and_then(|speed| {
-            if speed <= STABLE_SPEED_THRESHOLD_KMH || entry.distance_km <= self.distance_threshold_km {
+            if speed <= STABLE_SPEED_THRESHOLD_KMH
+                || entry.distance_km <= self.distance_threshold_km
+            {
                 return None;
             }
 
             let remaining_distance_km = entry.distance_km - self.distance_threshold_km;
-            Some(Duration::from_secs_f64(remaining_distance_km / speed * 3600.0))
+            Some(Duration::from_secs_f64(
+                remaining_distance_km / speed * 3600.0,
+            ))
         });
         let center_lat_radians = MY_LAT.to_radians();
         let x_km = (lon - MY_LON) * 111.320 * center_lat_radians.cos();
@@ -209,6 +220,16 @@ fn trend_color(trend: Trend) -> Color {
     }
 }
 
+fn circle_points(radius_km: f64) -> Vec<(f64, f64)> {
+    let steps = 96;
+    (0..steps)
+        .map(|step| {
+            let angle = step as f64 / steps as f64 * TAU;
+            (radius_km * angle.cos(), radius_km * angle.sin())
+        })
+        .collect()
+}
+
 fn ui(frame: &mut Frame, app: &App) {
     let area = frame.area();
     let sections = Layout::vertical([
@@ -216,6 +237,7 @@ fn ui(frame: &mut Frame, app: &App) {
         Constraint::Length(5),
         Constraint::Length(3),
         Constraint::Min(3),
+        Constraint::Length(3),
     ])
     .margin(1)
     .split(area);
@@ -281,21 +303,34 @@ fn ui(frame: &mut Frame, app: &App) {
         .x_bounds([-map_radius_km, map_radius_km])
         .y_bounds([-map_radius_km, map_radius_km])
         .paint(|ctx| {
+            if app.show_threshold_ring {
+                let threshold_ring = circle_points(app.distance_threshold_km);
+                ctx.draw(&Points {
+                    coords: &threshold_ring,
+                    color: Color::DarkGray,
+                });
+            }
             ctx.draw(&Points {
                 coords: &[(0.0, 0.0)],
                 color: Color::Cyan,
             });
-            ctx.print(0.2, 0.2, Span::styled("You", Style::default().fg(Color::Cyan)));
+            ctx.print(
+                0.2,
+                0.2,
+                Span::styled("You", Style::default().fg(Color::Cyan)),
+            );
 
             for van in app.vans.iter().rev() {
                 let color = trend_color(van.trend);
-                ctx.draw(&Line {
-                    x1: 0.0,
-                    y1: 0.0,
-                    x2: van.x_km,
-                    y2: van.y_km,
-                    color,
-                });
+                if app.show_lines {
+                    ctx.draw(&Line {
+                        x1: 0.0,
+                        y1: 0.0,
+                        x2: van.x_km,
+                        y2: van.y_km,
+                        color,
+                    });
+                }
                 ctx.print(
                     van.x_km,
                     van.y_km,
@@ -315,13 +350,12 @@ fn ui(frame: &mut Frame, app: &App) {
     for van in &app.vans {
         let speed_text = match van.approach_speed_kmh {
             Some(speed) if speed > STABLE_SPEED_THRESHOLD_KMH => format!("{speed:.2} km/h toward"),
-            Some(speed) if speed < -STABLE_SPEED_THRESHOLD_KMH => format!("{:.2} km/h away", speed.abs()),
+            Some(speed) if speed < -STABLE_SPEED_THRESHOLD_KMH => {
+                format!("{:.2} km/h away", speed.abs())
+            }
             _ => String::new(),
         };
-        let eta_text = van
-            .eta_to_threshold
-            .map(format_eta)
-            .unwrap_or_default();
+        let eta_text = van.eta_to_threshold.map(format_eta).unwrap_or_default();
         let details = match (speed_text.is_empty(), eta_text.is_empty()) {
             (false, false) => format!("{speed_text}  {eta_text}"),
             (false, true) => speed_text,
@@ -338,9 +372,23 @@ fn ui(frame: &mut Frame, app: &App) {
     }
 
     frame.render_widget(
-        Paragraph::new(van_lines.join("\n"))
-            .block(Block::default().borders(Borders::ALL).title("Vans By Distance")),
+        Paragraph::new(van_lines.join("\n")).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Vans By Distance"),
+        ),
         content[1],
+    );
+
+    let hotkeys = format!(
+        "q quit  l lines:{}  r ring:{}",
+        if app.show_lines { "on" } else { "off" },
+        if app.show_threshold_ring { "on" } else { "off" }
+    );
+    frame.render_widget(
+        Paragraph::new(hotkeys)
+            .block(Block::default().borders(Borders::ALL).title("Hotkeys")),
+        sections[4],
     );
 }
 
@@ -365,9 +413,13 @@ fn main() -> io::Result<()> {
 
         if event::poll(timeout)?
             && let Event::Key(key) = event::read()?
-            && key.code == KeyCode::Char('q')
         {
-            break Ok(());
+            match key.code {
+                KeyCode::Char('q') => break Ok(()),
+                KeyCode::Char('l') => app.show_lines = !app.show_lines,
+                KeyCode::Char('r') => app.show_threshold_ring = !app.show_threshold_ring,
+                _ => {}
+            }
         }
 
         if Instant::now() >= next_refresh {
