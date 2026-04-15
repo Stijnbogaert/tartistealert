@@ -1,12 +1,27 @@
-use std::io;
 use std::collections::HashMap;
+use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::prelude::*;
+use ratatui::symbols;
+use ratatui::text::Span;
+use ratatui::widgets::canvas::{Canvas, Line, Points};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use tartistealert::{parse_arg, poll, show_alert, timestamp, VanDistance};
+use tartistealert::{parse_arg, parse_coord, poll, show_alert, timestamp, VanDistance, MY_LAT, MY_LON};
+
+const MIN_MAP_RADIUS_KM: f64 = 2.0;
+const MAX_MAP_RADIUS_KM: f64 = 20.0;
+const STABLE_SPEED_THRESHOLD_KMH: f64 = 1.0;
+
+#[derive(Clone, Copy)]
+enum Trend {
+    Approaching,
+    Receding,
+    Stable,
+    Unknown,
+}
 
 const TICK_RATE: Duration = Duration::from_millis(100);
 const TRUCK: &str = "🍨";
@@ -17,6 +32,9 @@ const POINT_B: &str = "🏢";
 struct VanRow {
     title: String,
     distance_km: f64,
+    x_km: f64,
+    y_km: f64,
+    trend: Trend,
     approach_speed_kmh: Option<f64>,
     eta_to_threshold: Option<Duration>,
 }
@@ -30,7 +48,7 @@ struct App {
     error_line: Option<String>,
     last_alerted_title: Option<String>,
     vans: Vec<VanRow>,
-    previous_distances: HashMap<u64, f64>,
+    previous_distances: HashMap<String, f64>,
 }
 
 impl App {
@@ -72,7 +90,7 @@ impl App {
                 self.status_line = format!("Loaded {} vans at {current_time}", vans.len());
                 self.error_line = None;
 
-                let mut next_distances = HashMap::new();
+                let mut next_distances: HashMap<String, f64> = HashMap::new();
                 self.vans = vans
                     .iter()
                     .map(|entry| self.to_van_row(entry, &mut next_distances))
@@ -98,33 +116,74 @@ impl App {
         }
     }
 
-    fn to_van_row(&self, entry: &VanDistance, next_distances: &mut HashMap<u64, f64>) -> VanRow {
-        let van_id = entry.van.id.unwrap_or(0);
-        let previous_distance = self.previous_distances.get(&van_id).copied();
-        next_distances.insert(van_id, entry.distance_km);
+    fn to_van_row(
+        &self,
+        entry: &VanDistance,
+        next_distances: &mut HashMap<String, f64>,
+    ) -> VanRow {
+        let lat = entry
+            .van
+            .latitude
+            .as_ref()
+            .and_then(parse_coord)
+            .unwrap_or(MY_LAT);
+        let lon = entry
+            .van
+            .longitude
+            .as_ref()
+            .and_then(parse_coord)
+            .unwrap_or(MY_LON);
+        let title = entry
+            .van
+            .title
+            .clone()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let key = match entry.van.id {
+            Some(id) => format!("id:{id}"),
+            None => format!("{title}:{lat:.5}:{lon:.5}"),
+        };
+        let previous_distance = self.previous_distances.get(&key).copied();
+        next_distances.insert(key.clone(), entry.distance_km);
 
         let approach_speed_kmh = previous_distance.map(|previous_distance| {
             (previous_distance - entry.distance_km) / self.interval.as_secs_f64() * 3600.0
         });
+        let trend = match approach_speed_kmh {
+            Some(speed) if speed > STABLE_SPEED_THRESHOLD_KMH => Trend::Approaching,
+            Some(speed) if speed < -STABLE_SPEED_THRESHOLD_KMH => Trend::Receding,
+            Some(_) => Trend::Stable,
+            None => Trend::Unknown,
+        };
         let eta_to_threshold = approach_speed_kmh.and_then(|speed| {
-            if speed <= 1.0 || entry.distance_km <= self.distance_threshold_km {
+            if speed <= STABLE_SPEED_THRESHOLD_KMH || entry.distance_km <= self.distance_threshold_km {
                 return None;
             }
 
             let remaining_distance_km = entry.distance_km - self.distance_threshold_km;
             Some(Duration::from_secs_f64(remaining_distance_km / speed * 3600.0))
         });
+        let center_lat_radians = MY_LAT.to_radians();
+        let x_km = (lon - MY_LON) * 111.320 * center_lat_radians.cos();
+        let y_km = (lat - MY_LAT) * 110.574;
 
         VanRow {
-            title: entry
-                .van
-                .title
-                .clone()
-                .unwrap_or_else(|| format!("van-{van_id}")),
+            title,
             distance_km: entry.distance_km,
+            x_km,
+            y_km,
+            trend,
             approach_speed_kmh,
             eta_to_threshold,
         }
+    }
+
+    fn map_radius_km(&self) -> f64 {
+        let farthest = self
+            .vans
+            .iter()
+            .map(|van| van.distance_km)
+            .fold(0.0_f64, f64::max);
+        farthest.clamp(MIN_MAP_RADIUS_KM, MAX_MAP_RADIUS_KM)
     }
 }
 
@@ -137,6 +196,15 @@ fn format_eta(duration: Duration) -> String {
         format!("ETA {hours}h {minutes}m")
     } else {
         format!("ETA {minutes}m")
+    }
+}
+
+fn trend_color(trend: Trend) -> Color {
+    match trend {
+        Trend::Approaching => Color::Green,
+        Trend::Receding => Color::Red,
+        Trend::Stable => Color::Yellow,
+        Trend::Unknown => Color::Gray,
     }
 }
 
@@ -158,33 +226,42 @@ fn ui(frame: &mut Frame, app: &App) {
     );
 
     let updated = app.last_updated.as_deref().unwrap_or("never");
+    let error_line = app.error_line.as_deref().unwrap_or("No errors");
     frame.render_widget(
         Paragraph::new(format!(
-            "{}\nLast update: {}\nRefresh interval: {:.0}s",
+            "{}\nLast update: {}\nRefresh interval: {:.0}s\nErrors: {}",
             app.status_line,
             updated,
-            app.interval.as_secs_f64()
+            app.interval.as_secs_f64(),
+            error_line
         ))
         .block(Block::default().borders(Borders::ALL).title("Status")),
         sections[1],
     );
 
-    // Animation: ice cream truck driving from A to B across the interval
+    let content = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+        .split(sections[3]);
+
+    // Animation: ice cream truck driving from A to B across the interval.
     let progress = app.interval_progress();
-    let inner_width = sections[2].width.saturating_sub(2) as usize; // subtract borders
+    let inner_width = sections[2].width.saturating_sub(2) as usize;
     let road_width = inner_width
         .saturating_sub(POINT_A.len())
         .saturating_sub(POINT_B.len())
-        .saturating_sub(2); // spaces around labels
-    let truck_char_width = 2; // emoji is 2 columns wide
+        .saturating_sub(2);
+    let truck_char_width = 2;
     let track_len = road_width.saturating_sub(truck_char_width);
     let truck_pos = ((progress * track_len as f64).round() as usize).min(track_len);
     let road_before: String = (0..truck_pos).map(|_| ROAD_CHAR).collect();
     let road_after: String = (0..(track_len - truck_pos)).map(|_| ROAD_CHAR).collect();
     let animation_line = format!(
-        "{} {}{}{}{} {}",
-        POINT_A, road_before, TRUCK, road_after, POINT_B,
-        format!("{:.0}s", app.interval.as_secs_f64() * (1.0 - progress))
+        "{} {}{}{}{} {:.0}s",
+        POINT_A,
+        road_before,
+        TRUCK,
+        road_after,
+        POINT_B,
+        app.interval.as_secs_f64() * (1.0 - progress)
     );
     frame.render_widget(
         Paragraph::new(animation_line)
@@ -192,10 +269,51 @@ fn ui(frame: &mut Frame, app: &App) {
         sections[2],
     );
 
+    let map_radius_km = app.map_radius_km();
+    let map = Canvas::default()
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!("Map (radius {:.1} km, cap 20 km)", map_radius_km)),
+        )
+        .marker(symbols::Marker::Braille)
+        .x_bounds([-map_radius_km, map_radius_km])
+        .y_bounds([-map_radius_km, map_radius_km])
+        .paint(|ctx| {
+            ctx.draw(&Points {
+                coords: &[(0.0, 0.0)],
+                color: Color::Cyan,
+            });
+            ctx.print(0.2, 0.2, Span::styled("You", Style::default().fg(Color::Cyan)));
+
+            for van in &app.vans {
+                let color = trend_color(van.trend);
+                ctx.draw(&Line {
+                    x1: 0.0,
+                    y1: 0.0,
+                    x2: van.x_km,
+                    y2: van.y_km,
+                    color,
+                });
+                ctx.draw(&Points {
+                    coords: &[(van.x_km, van.y_km)],
+                    color,
+                });
+                let label = format!("{} {:.2}km", van.title, van.distance_km);
+                ctx.print(
+                    van.x_km + map_radius_km * 0.03,
+                    van.y_km + map_radius_km * 0.03,
+                    Span::styled(label, Style::default().fg(color)),
+                );
+            }
+        });
+    frame.render_widget(map, content[0]);
+
     let mut van_lines = Vec::new();
     for van in &app.vans {
         let speed_text = match van.approach_speed_kmh {
-            Some(speed) if speed > 1.0 => format!("{speed:.2} km/h toward"),
+            Some(speed) if speed > STABLE_SPEED_THRESHOLD_KMH => format!("{speed:.2} km/h toward"),
+            Some(speed) if speed < -STABLE_SPEED_THRESHOLD_KMH => format!("{:.2} km/h away", speed.abs()),
             _ => String::new(),
         };
         let eta_text = van
@@ -220,20 +338,7 @@ fn ui(frame: &mut Frame, app: &App) {
     frame.render_widget(
         Paragraph::new(van_lines.join("\n"))
             .block(Block::default().borders(Borders::ALL).title("Vans By Distance")),
-        sections[3],
-    );
-
-    let error_text = app.error_line.as_deref().unwrap_or("No errors");
-    let overlay = Rect {
-        x: area.x.saturating_add(2),
-        y: area.height.saturating_sub(5),
-        width: area.width.saturating_sub(4),
-        height: 3,
-    };
-    frame.render_widget(
-        Paragraph::new(error_text)
-            .block(Block::default().borders(Borders::ALL).title("Errors")),
-        overlay,
+        content[1],
     );
 }
 
