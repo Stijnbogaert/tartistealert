@@ -8,6 +8,12 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use tartistealert::{parse_arg, poll, show_alert, timestamp, VanDistance};
 
+const TICK_RATE: Duration = Duration::from_millis(100);
+const TRUCK: &str = "🍨";
+const ROAD_CHAR: char = '·';
+const POINT_A: &str = "👉";
+const POINT_B: &str = "🏢";
+
 struct VanRow {
     title: String,
     distance_km: f64,
@@ -18,6 +24,7 @@ struct VanRow {
 struct App {
     distance_threshold_km: f64,
     interval: Duration,
+    interval_start: Instant,
     last_updated: Option<String>,
     status_line: String,
     error_line: Option<String>,
@@ -31,6 +38,7 @@ impl App {
         Self {
             distance_threshold_km,
             interval,
+            interval_start: Instant::now(),
             last_updated: None,
             status_line: "Waiting for first poll".to_owned(),
             error_line: None,
@@ -40,7 +48,16 @@ impl App {
         }
     }
 
+    /// Returns a value in [0.0, 1.0] representing how far through the current
+    /// refresh interval we are (0 = just refreshed, 1 = about to refresh).
+    fn interval_progress(&self) -> f64 {
+        let elapsed = self.interval_start.elapsed().as_secs_f64();
+        let total = self.interval.as_secs_f64();
+        (elapsed / total).clamp(0.0, 1.0)
+    }
+
     fn refresh(&mut self) {
+        self.interval_start = Instant::now();
         let current_time = timestamp();
         self.last_updated = Some(current_time.clone());
 
@@ -128,6 +145,7 @@ fn ui(frame: &mut Frame, app: &App) {
     let sections = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(5),
+        Constraint::Length(3),
         Constraint::Min(3),
     ])
     .margin(1)
@@ -149,6 +167,29 @@ fn ui(frame: &mut Frame, app: &App) {
         ))
         .block(Block::default().borders(Borders::ALL).title("Status")),
         sections[1],
+    );
+
+    // Animation: ice cream truck driving from A to B across the interval
+    let progress = app.interval_progress();
+    let inner_width = sections[2].width.saturating_sub(2) as usize; // subtract borders
+    let road_width = inner_width
+        .saturating_sub(POINT_A.len())
+        .saturating_sub(POINT_B.len())
+        .saturating_sub(2); // spaces around labels
+    let truck_char_width = 2; // emoji is 2 columns wide
+    let track_len = road_width.saturating_sub(truck_char_width);
+    let truck_pos = ((progress * track_len as f64).round() as usize).min(track_len);
+    let road_before: String = (0..truck_pos).map(|_| ROAD_CHAR).collect();
+    let road_after: String = (0..(track_len - truck_pos)).map(|_| ROAD_CHAR).collect();
+    let animation_line = format!(
+        "{} {}{}{}{} {}",
+        POINT_A, road_before, TRUCK, road_after, POINT_B,
+        format!("{:.0}s", app.interval.as_secs_f64() * (1.0 - progress))
+    );
+    frame.render_widget(
+        Paragraph::new(animation_line)
+            .block(Block::default().borders(Borders::ALL).title("Next Refresh")),
+        sections[2],
     );
 
     let mut van_lines = Vec::new();
@@ -179,7 +220,7 @@ fn ui(frame: &mut Frame, app: &App) {
     frame.render_widget(
         Paragraph::new(van_lines.join("\n"))
             .block(Block::default().borders(Borders::ALL).title("Vans By Distance")),
-        sections[2],
+        sections[3],
     );
 
     let error_text = app.error_line.as_deref().unwrap_or("No errors");
@@ -210,7 +251,11 @@ fn main() -> io::Result<()> {
     let result = loop {
         terminal.draw(|frame| ui(frame, &app))?;
 
-        let timeout = next_refresh.saturating_duration_since(Instant::now());
+        // Use a short tick so the animation updates smoothly, but never
+        // wait longer than the remaining time until the next data refresh.
+        let time_to_refresh = next_refresh.saturating_duration_since(Instant::now());
+        let timeout = time_to_refresh.min(TICK_RATE);
+
         if event::poll(timeout)?
             && let Event::Key(key) = event::read()?
             && key.code == KeyCode::Char('q')
