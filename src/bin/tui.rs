@@ -204,8 +204,8 @@ fn trend_color(trend: Trend) -> Color {
     match trend {
         Trend::Approaching => Color::Green,
         Trend::Receding => Color::Red,
-        Trend::Stable => Color::Yellow,
-        Trend::Unknown => Color::Gray,
+        Trend::Stable => Color::White,
+        Trend::Unknown => Color::White,
     }
 }
 
